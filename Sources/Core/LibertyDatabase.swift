@@ -24,8 +24,24 @@ public struct FckCensorTrackOverride: Decodable {
 }
 
 public struct FckCensorArtistOverride: Decodable {
-    public let id: Int?
+    public let id: String?
     public let name: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let strID = try? container.decode(String.self, forKey: .id) {
+            self.id = strID
+        } else if let intID = try? container.decode(Int.self, forKey: .id) {
+            self.id = String(intID)
+        } else {
+            self.id = nil
+        }
+        self.name = try? container.decode(String.self, forKey: .name)
+    }
 }
 
 public struct LibertyDatabaseStats {
@@ -60,6 +76,7 @@ public final class LibertyDatabase: NSObject {
     }()
 
     private var ymLibertyTracks: [String: String] = [:]
+    private var fckCensorAudioTracks: [String: String] = [:]
     private var fckCensorTracks: [String: FckCensorTrackOverride] = [:]
 
     private var recentTrackIDs: [String] = []
@@ -99,8 +116,9 @@ public final class LibertyDatabase: NSObject {
     public func stats() -> LibertyDatabaseStats {
         lock.lock()
         let ymCount = ymLibertyTracks.count
-        let fckCount = fckCensorTracks.count
+        let fckCount = max(fckCensorAudioTracks.count, fckCensorTracks.count)
         var uniqueIDs = Set(ymLibertyTracks.keys)
+        uniqueIDs.formUnion(fckCensorAudioTracks.keys)
         uniqueIDs.formUnion(fckCensorTracks.keys)
         let updated = lastUpdatedAt
         let refreshing = isRefreshingFlag
@@ -147,10 +165,12 @@ public final class LibertyDatabase: NSObject {
     public func clearCacheAndRefresh() {
         if let dir = cacheDirectoryURL {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent("ym_liberty_list.json"))
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("fckcensor_list.json"))
             try? FileManager.default.removeItem(at: dir.appendingPathComponent("fckcensor_list_v2.json"))
         }
         lock.lock()
         ymLibertyTracks.removeAll()
+        fckCensorAudioTracks.removeAll()
         fckCensorTracks.removeAll()
         lock.unlock()
         log("Кэш баз очищен, запускаем полную перезагрузку")
@@ -275,7 +295,9 @@ public final class LibertyDatabase: NSObject {
         if let ymData = try? Data(contentsOf: dir.appendingPathComponent("ym_liberty_list.json")) {
             applyYMLibertyData(ymData, saveToDisk: false)
         }
-        if let fckData = try? Data(contentsOf: dir.appendingPathComponent("fckcensor_list_v2.json")) {
+        if let fckData = try? Data(contentsOf: dir.appendingPathComponent("fckcensor_list.json")) {
+            applyFckCensorData(fckData, saveToDisk: false)
+        } else if let fckData = try? Data(contentsOf: dir.appendingPathComponent("fckcensor_list_v2.json")) {
             applyFckCensorData(fckData, saveToDisk: false)
         }
     }
@@ -297,6 +319,20 @@ public final class LibertyDatabase: NSObject {
     }
 
     private func applyFckCensorData(_ data: Data, saveToDisk: Bool) {
+        // Сначала пробуем плоский формат list.json (trackId -> прямой URL аудиофайла, ~1516 треков)
+        if let flat = try? JSONDecoder().decode(YMLibertyRemoteList.self, from: data) {
+            lock.lock()
+            self.fckCensorAudioTracks = flat.tracks
+            lock.unlock()
+
+            if saveToDisk, let dir = cacheDirectoryURL {
+                try? data.write(to: dir.appendingPathComponent("fckcensor_list.json"), options: .atomic)
+            }
+            log("FckCensorData обновлена: \(flat.tracks.count) треков")
+            return
+        }
+
+        // Fallback: формат list_v2.json (метаданные/переопределения)
         do {
             let decoded = try JSONDecoder().decode(FckCensorRemoteList.self, from: data)
             var merged: [String: FckCensorTrackOverride] = [:]
@@ -315,9 +351,9 @@ public final class LibertyDatabase: NSObject {
             if saveToDisk, let dir = cacheDirectoryURL {
                 try? data.write(to: dir.appendingPathComponent("fckcensor_list_v2.json"), options: .atomic)
             }
-            log("FckCensorData обновлена: \(merged.count) треков")
+            log("FckCensorData (v2) обновлена: \(merged.count) треков")
         } catch {
-            log("Ошибка парсинга FckCensorData/list_v2.json: \(error.localizedDescription)")
+            log("Ошибка парсинга FckCensorData: \(error.localizedDescription)")
         }
     }
 
@@ -355,6 +391,7 @@ public final class LibertyDatabase: NSObject {
 
         lock.lock()
         let ymURLString = ymLibertyTracks[trackID]
+        let fckURLString = fckCensorAudioTracks[trackID]
         let fckOverride = fckCensorTracks[trackID]
         lock.unlock()
 
@@ -362,12 +399,17 @@ public final class LibertyDatabase: NSObject {
             return (url, "Подменён (YM Liberty)")
         }
 
-        if config.useFckCensorDB, let fckOverride {
-            if let customAudio = fckOverride.audioUrl, let customURL = URL(string: customAudio) {
-                return (customURL, "Подменён (FckCensor)")
+        if config.useFckCensorDB {
+            if let fckURLString, let url = URL(string: fckURLString) {
+                return (url, "Подменён (FckCensor)")
             }
-            if let base = config.fckCensorTracksBaseURL {
-                return (base.appendingPathComponent(trackID), "Подменён (FckCensor)")
+            if let fckOverride {
+                if let customAudio = fckOverride.audioUrl, let customURL = URL(string: customAudio) {
+                    return (customURL, "Подменён (FckCensor)")
+                }
+                if let base = config.fckCensorTracksBaseURL {
+                    return (base.appendingPathComponent(trackID), "Подменён (FckCensor)")
+                }
             }
         }
 

@@ -25,7 +25,7 @@ public final class LibertyConfig: NSObject {
     private let defaults: UserDefaults
 
     public static let defaultYMLibertyListURL = "https://raw.githubusercontent.com/gagayhhad-tech/ym-liberty-db/refs/heads/main/list.json"
-    public static let defaultFckCensorListURL = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/list_v2.json"
+    public static let defaultFckCensorListURL = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/list.json"
     public static let defaultFckCensorTracksBaseURL = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/tracks"
     public static let defaultReportAPIURL = "https://ym-liberty-bot.vercel.app/api/bot"
 
