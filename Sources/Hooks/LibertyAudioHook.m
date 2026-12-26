@@ -21,31 +21,42 @@
 - (void)install;
 @end
 
-static void ymliberty_writeBootLog(NSString *message) {
+static void ymliberty_appendLineToPath(NSString *logPath, NSData *data) {
+    NSString *dir = [logPath stringByDeletingLastPathComponent];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:logPath];
+    if (handle) {
+        [handle seekToEndOfFile];
+        [handle writeData:data];
+        [handle closeFile];
+    } else {
+        [data writeToFile:logPath atomically:YES];
+    }
+}
+
+void YMLibertyWriteBootLog(NSString *message) {
     @try {
         NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], message];
-        NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
-        NSString *cachesDir = paths.firstObject;
-        if (cachesDir.length == 0) {
-            return;
-        }
-        NSString *dir = [cachesDir stringByAppendingPathComponent:@"YMLiberty"];
-        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-        NSString *logPath = [dir stringByAppendingPathComponent:@"boot.log"];
-        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:logPath];
         NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
         if (data == nil) {
             return;
         }
-        if (handle) {
-            [handle seekToEndOfFile];
-            [handle writeData:data];
-            [handle closeFile];
-        } else {
-            [data writeToFile:logPath atomically:YES];
+        // Пишем в Documents/ymliberty_boot.log (видно в приложении «Файлы» на iPhone)
+        NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        if (docsDir.length > 0) {
+            ymliberty_appendLineToPath([docsDir stringByAppendingPathComponent:@"ymliberty_boot.log"], data);
+        }
+        // И дублируем в Library/Caches/YMLiberty/boot.log
+        NSString *cachesDir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        if (cachesDir.length > 0) {
+            ymliberty_appendLineToPath([[cachesDir stringByAppendingPathComponent:@"YMLiberty"] stringByAppendingPathComponent:@"boot.log"], data);
         }
     } @catch (NSException *ignored) {
     }
+}
+
+static void ymliberty_writeBootLog(NSString *message) {
+    YMLibertyWriteBootLog(message);
 }
 
 // MARK: - Вспомогательная функция безопасного swizzling
@@ -190,9 +201,21 @@ static void ymliberty_startRuntimeHooks(void) {
 
 // MARK: - Точка входа при загрузке YMLibertyTweak.dylib в процесс iOS
 
+static NSUncaughtExceptionHandler *gPrevExceptionHandler = NULL;
+
+static void ymliberty_uncaughtExceptionHandler(NSException *exception) {
+    ymliberty_writeBootLog([NSString stringWithFormat:@"[CRASH] %@: %@\n%@",
+                            exception.name,
+                            exception.reason,
+                            [exception.callStackSymbols componentsJoinedByString:@"\n"]]);
+    if (gPrevExceptionHandler) {
+        gPrevExceptionHandler(exception);
+    }
+}
+
 __attribute__((constructor))
 static void YMLibertyTweakInit(void) {
-    ymliberty_writeBootLog(@"[1] Constructor entered");
+    ymliberty_writeBootLog(@"[1] Constructor entered (build with Documents boot.log)");
 
     static dispatch_once_t ctorOnce;
     dispatch_once(&ctorOnce, ^{
@@ -204,6 +227,13 @@ static void YMLibertyTweakInit(void) {
             ymliberty_writeBootLog(@"[2] NSFileManager App Group fallback installed");
         } @catch (NSException *exception) {
             ymliberty_writeBootLog([NSString stringWithFormat:@"NSFileManager swizzle error: %@", exception]);
+        }
+
+        // Перехват необработанных Obj-C исключений — пишем причину и стек в Documents/ymliberty_boot.log перед вылетом
+        @try {
+            gPrevExceptionHandler = NSGetUncaughtExceptionHandler();
+            NSSetUncaughtExceptionHandler(&ymliberty_uncaughtExceptionHandler);
+        } @catch (NSException *ignored) {
         }
 
         // Остальные хуки включаем только после того, как приложение реально стало активным
