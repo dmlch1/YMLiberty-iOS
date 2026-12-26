@@ -40,7 +40,8 @@ jobs:
       - name: Prepare dylib artifact
         run: |
           mkdir -p dist
-          cp build/Release-iphoneos/YMLibertyTweak.dylib dist/YMLibertyTweak.dylib
+          DYLIB_PATH=$(find build/Release-iphoneos -maxdepth 2 -name "*YMLibertyTweak*.dylib" | head -n 1)
+          cp "$DYLIB_PATH" dist/YMLibertyTweak.dylib
           lipo -info dist/YMLibertyTweak.dylib
 
       - name: Upload YMLibertyTweak.dylib

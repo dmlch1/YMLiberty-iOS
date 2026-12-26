@@ -374,7 +374,8 @@ public final class LibertyDatabase: NSObject {
         return nil
     }
 
-    @objc public func resolveAudioURL(for originalURL: URL) -> URL? {
+    @objc(resolveAudioURLFor:)
+    public func resolveAudioURL(for originalURL: URL) -> URL? {
         guard LibertyConfig.shared.isEnabled else { return nil }
 
         let host = originalURL.host?.lowercased() ?? ""

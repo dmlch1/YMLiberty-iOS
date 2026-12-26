@@ -12,9 +12,10 @@ public final class LibertyNetworkHook: NSObject {
 
     /// Вызывается из Obj-C swizzling `NSURLSessionConfiguration.protocolClasses`
     /// чтобы наш URLProtocol гарантированно попадал в кастомные сессии Яндекс Музыки.
-    @objc public static func injectProtocolClass(into existing: [AnyClass]?) -> [AnyClass] {
+    @objc(injectProtocolClassInto:)
+    public static func injectProtocolClass(into existing: [AnyClass]?) -> [AnyClass] {
         var classes = existing ?? []
-        if !classes.contains(where: { $0 == LibertyURLProtocol.self }) {
+        if !classes.contains(where: { $0 === LibertyURLProtocol.self }) {
             classes.insert(LibertyURLProtocol.self, at: 0)
         }
         return classes
