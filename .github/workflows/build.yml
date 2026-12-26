@@ -1,0 +1,65 @@
+name: Build YMLibertyTweak
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: "Прямая ссылка на ваш decrypted .ipa (опционально — для авто-инжекта)"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build YMLibertyTweak.dylib (iOS arm64)
+        run: |
+          xcodebuild \
+            -project YMLibertyTweak.xcodeproj \
+            -scheme YMLibertyTweak \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            BUILD_DIR="$PWD/build" \
+            build
+
+      - name: Prepare dylib artifact
+        run: |
+          mkdir -p dist
+          cp build/Release-iphoneos/YMLibertyTweak.dylib dist/YMLibertyTweak.dylib
+          lipo -info dist/YMLibertyTweak.dylib
+
+      - name: Upload YMLibertyTweak.dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: YMLibertyTweak-dylib
+          path: dist/YMLibertyTweak.dylib
+
+      - name: Inject dylib into user-provided IPA (optional)
+        if: ${{ inputs.ipa_url != '' }}
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install --force-reinstall https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+          curl -L "${{ inputs.ipa_url }}" -o input.ipa
+          cyan -i input.ipa -o dist/YMLiberty-Patched.ipa -f dist/YMLibertyTweak.dylib
+
+      - name: Upload Patched IPA
+        if: ${{ inputs.ipa_url != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: YMLiberty-Patched-IPA
+          path: dist/YMLiberty-Patched.ipa

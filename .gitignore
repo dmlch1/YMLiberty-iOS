@@ -1,0 +1,12 @@
+# Xcode & Build
+*.xcodeproj/
+*.xcworkspace/
+build/
+dist/
+DerivedData/
+*.ipa
+*.dylib
+
+# macOS & Windows
+.DS_Store
+Thumbs.db
