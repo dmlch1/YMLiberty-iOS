@@ -3,6 +3,8 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Security/Security.h>
 #import <objc/runtime.h>
+#import <mach-o/dyld.h>
+#import "fishhook.h"
 
 // Forward declarations для Swift-классов из того же таргета YMLibertyTweak
 @interface LibertyDatabase : NSObject
@@ -322,13 +324,122 @@ static void ymliberty_uncaughtExceptionHandler(NSException *exception) {
     }
 }
 
+// MARK: - Keychain Access Group Fix (SecItem* через fishhook для sideloaded Yandex ID)
+
+static OSStatus (*orig_SecItemAdd)(CFDictionaryRef, CFTypeRef *) = NULL;
+static OSStatus (*orig_SecItemCopyMatching)(CFDictionaryRef, CFTypeRef *) = NULL;
+static OSStatus (*orig_SecItemUpdate)(CFDictionaryRef, CFDictionaryRef) = NULL;
+static OSStatus (*orig_SecItemDelete)(CFDictionaryRef) = NULL;
+static int gKeychainFixCount = 0;
+
+static CFDictionaryRef ymliberty_stripAccessGroup(CFDictionaryRef query) {
+    if (query == NULL) {
+        return NULL;
+    }
+    NSDictionary *dict = (__bridge NSDictionary *)query;
+    if (dict[(__bridge id)kSecAttrAccessGroup] == nil) {
+        return NULL;
+    }
+    NSMutableDictionary *copy = [dict mutableCopy];
+    [copy removeObjectForKey:(__bridge id)kSecAttrAccessGroup];
+    return (__bridge_retained CFDictionaryRef)copy;
+}
+
+static void ymliberty_noteKeychainFix(const char *op) {
+    int count = ++gKeychainFixCount;
+    if (count <= 5 || count % 25 == 0) {
+        ymliberty_writeBootLog([NSString stringWithFormat:@"[KEYCHAIN_FIX] %s rescued -34018 (total=%d)", op, count]);
+    }
+}
+
+static OSStatus ymliberty_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
+    OSStatus (*fn)(CFDictionaryRef, CFTypeRef *) = orig_SecItemAdd ?: SecItemAdd;
+    OSStatus status = fn(attributes, result);
+    if (status == errSecMissingEntitlement) {
+        CFDictionaryRef fixed = ymliberty_stripAccessGroup(attributes);
+        if (fixed != NULL) {
+            status = fn(fixed, result);
+            CFRelease(fixed);
+            ymliberty_noteKeychainFix("SecItemAdd");
+        }
+    }
+    return status;
+}
+
+static OSStatus ymliberty_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
+    OSStatus (*fn)(CFDictionaryRef, CFTypeRef *) = orig_SecItemCopyMatching ?: SecItemCopyMatching;
+    OSStatus status = fn(query, result);
+    if (status == errSecMissingEntitlement) {
+        CFDictionaryRef fixed = ymliberty_stripAccessGroup(query);
+        if (fixed != NULL) {
+            status = fn(fixed, result);
+            CFRelease(fixed);
+            ymliberty_noteKeychainFix("SecItemCopyMatching");
+        }
+    }
+    return status;
+}
+
+static OSStatus ymliberty_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate) {
+    OSStatus (*fn)(CFDictionaryRef, CFDictionaryRef) = orig_SecItemUpdate ?: SecItemUpdate;
+    OSStatus status = fn(query, attributesToUpdate);
+    if (status == errSecMissingEntitlement) {
+        CFDictionaryRef fixedQuery = ymliberty_stripAccessGroup(query);
+        CFDictionaryRef fixedAttrs = ymliberty_stripAccessGroup(attributesToUpdate);
+        if (fixedQuery != NULL || fixedAttrs != NULL) {
+            status = fn(fixedQuery ?: query, fixedAttrs ?: attributesToUpdate);
+            if (fixedQuery != NULL) CFRelease(fixedQuery);
+            if (fixedAttrs != NULL) CFRelease(fixedAttrs);
+            ymliberty_noteKeychainFix("SecItemUpdate");
+        }
+    }
+    return status;
+}
+
+static OSStatus ymliberty_SecItemDelete(CFDictionaryRef query) {
+    OSStatus (*fn)(CFDictionaryRef) = orig_SecItemDelete ?: SecItemDelete;
+    OSStatus status = fn(query);
+    if (status == errSecMissingEntitlement) {
+        CFDictionaryRef fixed = ymliberty_stripAccessGroup(query);
+        if (fixed != NULL) {
+            status = fn(fixed);
+            CFRelease(fixed);
+            ymliberty_noteKeychainFix("SecItemDelete");
+        }
+    }
+    return status;
+}
+
+static void ymliberty_installKeychainFix(void) {
+    @try {
+        struct rebinding rebindings[4] = {
+            { "SecItemAdd", (void *)ymliberty_SecItemAdd, (void **)&orig_SecItemAdd },
+            { "SecItemCopyMatching", (void *)ymliberty_SecItemCopyMatching, (void **)&orig_SecItemCopyMatching },
+            { "SecItemUpdate", (void *)ymliberty_SecItemUpdate, (void **)&orig_SecItemUpdate },
+            { "SecItemDelete", (void *)ymliberty_SecItemDelete, (void **)&orig_SecItemDelete }
+        };
+        const struct mach_header *mainHeader = _dyld_get_image_header(0);
+        intptr_t mainSlide = _dyld_get_image_vmaddr_slide(0);
+        if (mainHeader != NULL) {
+            int rc = rebind_symbols_image((void *)mainHeader, mainSlide, rebindings, 4);
+            ymliberty_writeBootLog([NSString stringWithFormat:@"[KEYCHAIN_FIX] rebind_symbols_image rc=%d origAdd=%d origCopy=%d",
+                                    rc, orig_SecItemAdd != NULL, orig_SecItemCopyMatching != NULL]);
+        }
+    } @catch (NSException *exception) {
+        ymliberty_writeBootLog([NSString stringWithFormat:@"[KEYCHAIN_FIX] install error: %@", exception]);
+    }
+}
+
 __attribute__((constructor))
 static void YMLibertyTweakInit(void) {
-    ymliberty_writeBootLog(@"[1] Constructor entered (build with Documents boot.log)");
+    ymliberty_writeBootLog(@"[1] Constructor entered (build with KeychainFix + Documents boot.log)");
 
     static dispatch_once_t ctorOnce;
     dispatch_once(&ctorOnce, ^{
-        // Сразу (до старта AppMetrica) ставим фикс App Group, чтобы не было SIGABRT на fileURLWithPath:nil
+        // 0. Сразу фиксим Keychain Access Groups (-34018 -> default wildcard agrp) для Yandex ID
+        ymliberty_installKeychainFix();
+
+        // 1. Сразу (до старта AppMetrica) ставим фикс App Group, чтобы не было SIGABRT на fileURLWithPath:nil
         @try {
             ymliberty_swizzleInstanceMethod([NSFileManager class],
                                             @selector(containerURLForSecurityApplicationGroupIdentifier:),
