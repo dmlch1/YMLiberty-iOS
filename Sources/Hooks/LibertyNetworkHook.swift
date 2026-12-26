@@ -96,8 +96,12 @@ private final class LibertyURLProtocol: URLProtocol, URLSessionDataDelegate {
     // MARK: - Переписывание JSON-ответа get-file-info
 
     private func rewriteSingleDownloadInfo(_ info: [String: Any], fallbackTrackID: String?) -> ([String: Any], Bool) {
-        let rawTID = info["trackId"] ?? fallbackTrackID
-        let tid = rawTID.map { String(describing: $0) }
+        let tid: String?
+        if let v = info["trackId"] {
+            tid = String(describing: v)
+        } else {
+            tid = fallbackTrackID
+        }
         guard let trackID = tid, !trackID.isEmpty else {
             return (info, false)
         }
