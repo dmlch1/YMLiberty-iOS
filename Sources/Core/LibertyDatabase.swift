@@ -47,6 +47,8 @@ public struct FckCensorArtistOverride: Decodable {
 public struct LibertyDatabaseStats {
     public let ymLibertyCount: Int
     public let fckCensorCount: Int
+    public let additionalCount: Int
+    public let manualCount: Int
     public let totalUniqueCount: Int
     public let lastUpdatedAt: Date?
     public let isRefreshing: Bool
@@ -57,6 +59,9 @@ public struct LibertyCurrentTrackInfo {
     public let statusLabel: String
     public let isReplaced: Bool
     public let isExcluded: Bool
+    public let hasManualOverride: Bool
+    public let lastReplacedTrackID: String?
+    public let lastReplacedSource: String?
 }
 
 // MARK: - Менеджер объединённой базы (YM Liberty DB + FckCensorData)
@@ -78,6 +83,7 @@ public final class LibertyDatabase: NSObject {
     private var ymLibertyTracks: [String: String] = [:]
     private var fckCensorAudioTracks: [String: String] = [:]
     private var fckCensorTracks: [String: FckCensorTrackOverride] = [:]
+    private var additionalTracks: [String: String] = [:]
 
     private var recentTrackIDs: [String] = []
     private let maxRecentTrackIDs = 20
@@ -85,6 +91,8 @@ public final class LibertyDatabase: NSObject {
     private var lastTrackID: String?
     private var lastTrackSource: String = "Ожидание трека"
     private var lastTrackReplaced = false
+    private var lastReplacedTrackID: String?
+    private var lastReplacedSource: String?
 
     private var logBuffer: [String] = []
     private let maxLogEntries = 80
@@ -114,12 +122,16 @@ public final class LibertyDatabase: NSObject {
     }
 
     public func stats() -> LibertyDatabaseStats {
+        let manual = LibertyConfig.shared.manualOverrides
         lock.lock()
         let ymCount = ymLibertyTracks.count
         let fckCount = max(fckCensorAudioTracks.count, fckCensorTracks.count)
+        let addCount = additionalTracks.count
         var uniqueIDs = Set(ymLibertyTracks.keys)
         uniqueIDs.formUnion(fckCensorAudioTracks.keys)
         uniqueIDs.formUnion(fckCensorTracks.keys)
+        uniqueIDs.formUnion(additionalTracks.keys)
+        uniqueIDs.formUnion(manual.keys)
         let updated = lastUpdatedAt
         let refreshing = isRefreshingFlag
         lock.unlock()
@@ -127,6 +139,8 @@ public final class LibertyDatabase: NSObject {
         return LibertyDatabaseStats(
             ymLibertyCount: ymCount,
             fckCensorCount: fckCount,
+            additionalCount: addCount,
+            manualCount: manual.count,
             totalUniqueCount: uniqueIDs.count,
             lastUpdatedAt: updated,
             isRefreshing: refreshing
@@ -138,14 +152,20 @@ public final class LibertyDatabase: NSObject {
         let tid = lastTrackID
         let label = lastTrackSource
         let replaced = lastTrackReplaced
+        let lastRepID = lastReplacedTrackID
+        let lastRepSrc = lastReplacedSource
         lock.unlock()
 
         let excluded = tid.map { LibertyConfig.shared.isTrackExcluded($0) } ?? false
+        let hasManual = tid.map { LibertyConfig.shared.manualOverrideURL(for: $0) != nil } ?? false
         return LibertyCurrentTrackInfo(
             trackID: tid,
             statusLabel: excluded ? "В исключениях (Яндекс)" : label,
             isReplaced: replaced && !excluded,
-            isExcluded: excluded
+            isExcluded: excluded,
+            hasManualOverride: hasManual,
+            lastReplacedTrackID: lastRepID,
+            lastReplacedSource: lastRepSrc
         )
     }
 
@@ -167,11 +187,13 @@ public final class LibertyDatabase: NSObject {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent("ym_liberty_list.json"))
             try? FileManager.default.removeItem(at: dir.appendingPathComponent("fckcensor_list.json"))
             try? FileManager.default.removeItem(at: dir.appendingPathComponent("fckcensor_list_v2.json"))
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("fckcensor_additional.json"))
         }
         lock.lock()
         ymLibertyTracks.removeAll()
         fckCensorAudioTracks.removeAll()
         fckCensorTracks.removeAll()
+        additionalTracks.removeAll()
         lock.unlock()
         log("Кэш баз очищен, запускаем полную перезагрузку")
         notifyUpdate()
@@ -205,6 +227,16 @@ public final class LibertyDatabase: NSObject {
             fetchRawData(from: fckURL) { [weak self] data in
                 if let data {
                     self?.applyFckCensorData(data, saveToDisk: true)
+                }
+                group.leave()
+            }
+        }
+
+        if let addURL = LibertyConfig.shared.additionalListURL {
+            group.enter()
+            fetchRawData(from: addURL) { [weak self] data in
+                if let data {
+                    self?.applyAdditionalData(data, saveToDisk: true)
                 }
                 group.leave()
             }
@@ -300,6 +332,9 @@ public final class LibertyDatabase: NSObject {
         } else if let fckData = try? Data(contentsOf: dir.appendingPathComponent("fckcensor_list_v2.json")) {
             applyFckCensorData(fckData, saveToDisk: false)
         }
+        if let addData = try? Data(contentsOf: dir.appendingPathComponent("fckcensor_additional.json")) {
+            applyAdditionalData(addData, saveToDisk: false)
+        }
     }
 
     private func applyYMLibertyData(_ data: Data, saveToDisk: Bool) {
@@ -357,6 +392,19 @@ public final class LibertyDatabase: NSObject {
         }
     }
 
+    private func applyAdditionalData(_ data: Data, saveToDisk: Bool) {
+        if let flat = try? JSONDecoder().decode(YMLibertyRemoteList.self, from: data) {
+            lock.lock()
+            self.additionalTracks = flat.tracks
+            lock.unlock()
+
+            if saveToDisk, let dir = cacheDirectoryURL {
+                try? data.write(to: dir.appendingPathComponent("fckcensor_additional.json"), options: .atomic)
+            }
+            log("FckCensorAdditional обновлена: \(flat.tracks.count) треков")
+        }
+    }
+
     private func notifyUpdate() {
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.didUpdateNotification, object: nil)
@@ -389,10 +437,16 @@ public final class LibertyDatabase: NSObject {
             return nil
         }
 
+        // Высший приоритет: ручная подмена пользователя
+        if let manualStr = config.manualOverrideURL(for: trackID), let manualURL = URL(string: manualStr) {
+            return (manualURL, "Ручная подмена")
+        }
+
         lock.lock()
         let ymURLString = ymLibertyTracks[trackID]
         let fckURLString = fckCensorAudioTracks[trackID]
         let fckOverride = fckCensorTracks[trackID]
+        let addURLString = additionalTracks[trackID]
         lock.unlock()
 
         if config.useYMLibertyDB, let ymURLString, let url = URL(string: ymURLString) {
@@ -413,6 +467,10 @@ public final class LibertyDatabase: NSObject {
             }
         }
 
+        if config.useAdditionalDB, let addURLString, let url = URL(string: addURLString) {
+            return (url, "Подменён (Additional)")
+        }
+
         return nil
     }
 
@@ -421,6 +479,8 @@ public final class LibertyDatabase: NSObject {
         lastTrackID = trackID
         lastTrackSource = sourceName
         lastTrackReplaced = true
+        lastReplacedTrackID = trackID
+        lastReplacedSource = sourceName
         lock.unlock()
         log("ПОДМЕНА trackId=\(trackID) -> \(sourceName)")
         notifyUpdate()

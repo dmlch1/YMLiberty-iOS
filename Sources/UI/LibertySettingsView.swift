@@ -8,11 +8,14 @@ public struct LibertySettingsView: View {
     @State private var isEnabled = LibertyConfig.shared.isEnabled
     @State private var useYMLibertyDB = LibertyConfig.shared.useYMLibertyDB
     @State private var useFckCensorDB = LibertyConfig.shared.useFckCensorDB
+    @State private var useAdditionalDB = LibertyConfig.shared.useAdditionalDB
     @State private var enableDebugLogging = LibertyConfig.shared.enableDebugLogging
     @State private var stats = LibertyDatabase.shared.stats()
     @State private var currentTrack = LibertyDatabase.shared.currentTrackInfo()
     @State private var reportStatusMessage: String?
     @State private var isSendingReport = false
+    @State private var showManualURLAlert = false
+    @State private var manualURLInput = ""
 
     public let onResetPosition: () -> Void
     public let onHideButton: () -> Void
@@ -55,7 +58,27 @@ public struct LibertySettingsView: View {
                             .foregroundColor(currentTrack.isReplaced ? .green : .secondary)
                     }
 
+                    if let lastRepID = currentTrack.lastReplacedTrackID {
+                        HStack {
+                            Text("Последняя подмена")
+                            Spacer()
+                            Text("\(lastRepID)")
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundColor(.green)
+                        }
+                    }
+
                     if let trackID = currentTrack.trackID {
+                        Button {
+                            manualURLInput = LibertyConfig.shared.manualOverrideURL(for: trackID) ?? ""
+                            showManualURLAlert = true
+                        } label: {
+                            Label(
+                                currentTrack.hasManualOverride ? "Изменить свою ссылку (MP3)" : "Подменить вручную (свой URL)",
+                                systemImage: "link.badge.plus"
+                            )
+                        }
+
                         Button {
                             sendReport(for: trackID)
                         } label: {
@@ -114,6 +137,19 @@ public struct LibertySettingsView: View {
                     .tint(.yellow)
                     .onChange(of: useFckCensorDB) { newValue in
                         LibertyConfig.shared.useFckCensorDB = newValue
+                    }
+
+                    Toggle(isOn: $useAdditionalDB) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("FckCensorDataAdditional")
+                            Text("Доп. база • \(stats.additionalCount) треков")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .tint(.yellow)
+                    .onChange(of: useAdditionalDB) { newValue in
+                        LibertyConfig.shared.useAdditionalDB = newValue
                     }
 
                     HStack {
@@ -193,6 +229,30 @@ public struct LibertySettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: LibertyDatabase.didUpdateNotification)) { _ in
             stats = LibertyDatabase.shared.stats()
             currentTrack = LibertyDatabase.shared.currentTrackInfo()
+        }
+        .alert("Ручная подмена трека", isPresented: $showManualURLAlert) {
+            TextField("https://.../track.mp3", text: $manualURLInput)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Сохранить") {
+                if let tid = currentTrack.trackID {
+                    LibertyConfig.shared.setManualOverride(trackID: tid, urlString: manualURLInput)
+                    currentTrack = LibertyDatabase.shared.currentTrackInfo()
+                    stats = LibertyDatabase.shared.stats()
+                }
+            }
+            if currentTrack.hasManualOverride {
+                Button("Удалить", role: .destructive) {
+                    if let tid = currentTrack.trackID {
+                        LibertyConfig.shared.setManualOverride(trackID: tid, urlString: "")
+                        currentTrack = LibertyDatabase.shared.currentTrackInfo()
+                        stats = LibertyDatabase.shared.stats()
+                    }
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Вставьте прямую ссылку на MP3 для Track ID \(currentTrack.trackID ?? ""). Оставьте пустым, чтобы сбросить.")
         }
     }
 

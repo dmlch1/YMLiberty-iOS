@@ -10,22 +10,26 @@ public final class LibertyConfig: NSObject {
         static let isEnabled = "ymliberty.isEnabled"
         static let useYMLibertyDB = "ymliberty.useYMLibertyDB"
         static let useFckCensorDB = "ymliberty.useFckCensorDB"
+        static let useAdditionalDB = "ymliberty.useAdditionalDB"
         static let enableMetadataSpoofing = "ymliberty.enableMetadataSpoofing"
         static let enableDebugLogging = "ymliberty.enableDebugLogging"
         static let ymLibertyListURL = "ymliberty.ymLibertyListURL"
         static let fckCensorListURL = "ymliberty.fckCensorListURL"
+        static let additionalListURL = "ymliberty.additionalListURL"
         static let fckCensorTracksBaseURL = "ymliberty.fckCensorTracksBaseURL"
         static let reportAPIURL = "ymliberty.reportAPIURL"
         static let refreshInterval = "ymliberty.refreshInterval"
         static let buttonPosX = "ymliberty.buttonPosX"
         static let buttonPosY = "ymliberty.buttonPosY"
         static let excludedTrackIDs = "ymliberty.excludedTrackIDs"
+        static let manualOverrides = "ymliberty.manualOverrides"
     }
 
     private let defaults: UserDefaults
 
     public static let defaultYMLibertyListURL = "https://raw.githubusercontent.com/gagayhhad-tech/ym-liberty-db/refs/heads/main/list.json"
     public static let defaultFckCensorListURL = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/list.json"
+    public static let defaultAdditionalListURL = "https://raw.githubusercontent.com/seuyh/FckCensorDataAdditional/main/list.json"
     public static let defaultFckCensorTracksBaseURL = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/tracks"
     public static let defaultReportAPIURL = "https://ym-liberty-bot.vercel.app/api/bot"
 
@@ -40,16 +44,19 @@ public final class LibertyConfig: NSObject {
             Keys.isEnabled: true,
             Keys.useYMLibertyDB: true,
             Keys.useFckCensorDB: true,
+            Keys.useAdditionalDB: true,
             Keys.enableMetadataSpoofing: true,
             Keys.enableDebugLogging: true,
             Keys.ymLibertyListURL: Self.defaultYMLibertyListURL,
             Keys.fckCensorListURL: Self.defaultFckCensorListURL,
+            Keys.additionalListURL: Self.defaultAdditionalListURL,
             Keys.fckCensorTracksBaseURL: Self.defaultFckCensorTracksBaseURL,
             Keys.reportAPIURL: Self.defaultReportAPIURL,
             Keys.refreshInterval: TimeInterval(300),
             Keys.buttonPosX: Double(-1),
             Keys.buttonPosY: Double(-1),
-            Keys.excludedTrackIDs: [String]()
+            Keys.excludedTrackIDs: [String](),
+            Keys.manualOverrides: [String: String]()
         ])
     }
 
@@ -66,6 +73,11 @@ public final class LibertyConfig: NSObject {
     public var useFckCensorDB: Bool {
         get { defaults.bool(forKey: Keys.useFckCensorDB) }
         set { defaults.set(newValue, forKey: Keys.useFckCensorDB) }
+    }
+
+    public var useAdditionalDB: Bool {
+        get { defaults.bool(forKey: Keys.useAdditionalDB) }
+        set { defaults.set(newValue, forKey: Keys.useAdditionalDB) }
     }
 
     public var enableMetadataSpoofing: Bool {
@@ -85,6 +97,11 @@ public final class LibertyConfig: NSObject {
 
     public var fckCensorListURL: URL? {
         let raw = defaults.string(forKey: Keys.fckCensorListURL) ?? Self.defaultFckCensorListURL
+        return URL(string: raw)
+    }
+
+    public var additionalListURL: URL? {
+        let raw = defaults.string(forKey: Keys.additionalListURL) ?? Self.defaultAdditionalListURL
         return URL(string: raw)
     }
 
@@ -143,5 +160,27 @@ public final class LibertyConfig: NSObject {
             current.insert(trackID)
         }
         excludedTrackIDs = current
+    }
+
+    // MARK: - Ручные подмены (trackId -> прямой URL аудиофайла)
+
+    public var manualOverrides: [String: String] {
+        get { (defaults.dictionary(forKey: Keys.manualOverrides) as? [String: String]) ?? [:] }
+        set { defaults.set(newValue, forKey: Keys.manualOverrides) }
+    }
+
+    public func manualOverrideURL(for trackID: String) -> String? {
+        manualOverrides[trackID]
+    }
+
+    public func setManualOverride(trackID: String, urlString: String) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        var current = manualOverrides
+        if trimmed.isEmpty {
+            current.removeValue(forKey: trackID)
+        } else {
+            current[trackID] = trimmed
+        }
+        manualOverrides = current
     }
 }
