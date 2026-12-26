@@ -101,7 +101,7 @@ private final class LibertyURLProtocol: URLProtocol, URLSessionDataDelegate {
             let path = url.path
             // Логируем только метод/хост/путь/код ответа — БЕЗ заголовков, кук, токенов и тел запросов
             LibertyDatabase.shared.log("HTTP \(http.statusCode) \(method) \(host)\(path)")
-            ymlibertyWriteBootLog("[HTTP] \(http.statusCode) \(method) \(host)\(path)")
+            ymlibertyWriteBootLog("[HTTP] \(http.statusCode) \(method) \(host)\(path)" as NSString)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         completionHandler(.allow)
