@@ -381,7 +381,7 @@ public final class LibertyDatabase: NSObject {
         notifyUpdate()
     }
 
-    private func resolveReplacement(for trackID: String) -> (url: URL, sourceName: String)? {
+    public func resolveReplacementInfo(for trackID: String) -> (url: URL, sourceName: String)? {
         let config = LibertyConfig.shared
         guard config.isEnabled else { return nil }
         guard !config.isTrackExcluded(trackID) else {
@@ -414,6 +414,20 @@ public final class LibertyDatabase: NSObject {
         }
 
         return nil
+    }
+
+    public func markTrackReplaced(trackID: String, sourceName: String) {
+        lock.lock()
+        lastTrackID = trackID
+        lastTrackSource = sourceName
+        lastTrackReplaced = true
+        lock.unlock()
+        log("ПОДМЕНА trackId=\(trackID) -> \(sourceName)")
+        notifyUpdate()
+    }
+
+    private func resolveReplacement(for trackID: String) -> (url: URL, sourceName: String)? {
+        resolveReplacementInfo(for: trackID)
     }
 
     @objc(resolveAudioURLFor:)

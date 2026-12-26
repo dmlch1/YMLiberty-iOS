@@ -347,7 +347,7 @@ static CFDictionaryRef ymliberty_stripAccessGroup(CFDictionaryRef query) {
 
 static void ymliberty_noteKeychainFix(const char *op) {
     int count = ++gKeychainFixCount;
-    if (count <= 5 || count % 25 == 0) {
+    if (count <= 3) {
         ymliberty_writeBootLog([NSString stringWithFormat:@"[KEYCHAIN_FIX] %s rescued -34018 (total=%d)", op, count]);
     }
 }

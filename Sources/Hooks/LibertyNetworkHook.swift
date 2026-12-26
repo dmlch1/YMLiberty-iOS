@@ -5,7 +5,8 @@ import ObjectiveC
 private func ymlibertyWriteBootLog(_ message: NSString)
 
 /// Перехватчик сетевых запросов Яндекс Музыки (`URLProtocol`).
-/// Фиксирует `trackId` при запросах `download-info` / `get-file-info`.
+/// Перехватывает `get-file-info` / `get-file-info-batch` и подменяет `downloadInfo` прямо в JSON-ответе,
+/// отключая AES-шифрование (`transport: "raw"`, удаление `key`).
 @objc(LibertyNetworkHook)
 @objcMembers
 public final class LibertyNetworkHook: NSObject {
@@ -40,6 +41,7 @@ private final class LibertyURLProtocol: URLProtocol, URLSessionDataDelegate {
 
     private var internalTask: URLSessionDataTask?
     private var internalSession: URLSession?
+    private var receivedResponse: URLResponse?
     private var receivedData = Data()
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -57,7 +59,7 @@ private final class LibertyURLProtocol: URLProtocol, URLSessionDataDelegate {
         }
 
         let path = url.path.lowercased()
-        return path.contains("download-info") || path.contains("get-file-info")
+        return path.contains("get-file-info") || path.contains("download-info")
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest {
@@ -76,7 +78,6 @@ private final class LibertyURLProtocol: URLProtocol, URLSessionDataDelegate {
             LibertyDatabase.shared.registerRequestedTrackID(trackID)
         }
 
-        // Создаём изолированную ephemeral-сессию с bypass-меткой (без рекурсии)
         let config = URLSessionConfiguration.ephemeral
         LibertyNetworkHook.markBypassSession(config)
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
@@ -92,33 +93,152 @@ private final class LibertyURLProtocol: URLProtocol, URLSessionDataDelegate {
         internalSession = nil
     }
 
+    // MARK: - Переписывание JSON-ответа get-file-info
+
+    private func rewriteSingleDownloadInfo(_ info: [String: Any], fallbackTrackID: String?) -> ([String: Any], Bool) {
+        let rawTID = info["trackId"] ?? fallbackTrackID
+        let tid = rawTID.map { String(describing: $0) }
+        guard let trackID = tid, !trackID.isEmpty else {
+            return (info, false)
+        }
+
+        // Логируем только безопасную схему (без ключей/токенов)
+        let keysList = info.keys.sorted().joined(separator: ",")
+        let origTransport = String(describing: info["transport"] ?? "<nil>")
+        let origCodec = String(describing: info["codec"] ?? "<nil>")
+        ymlibertyWriteBootLog("[FILE_INFO] tid=\(trackID) transport=\(origTransport) codec=\(origCodec) keys=[\(keysList)]" as NSString)
+
+        guard let match = LibertyDatabase.shared.resolveReplacementInfo(for: trackID) else {
+            return (info, false)
+        }
+
+        var updated = info
+        let replacementStr = match.url.absoluteString
+        updated["url"] = replacementStr
+        updated["urls"] = [replacementStr]
+        updated["transport"] = "raw"
+        updated["codec"] = "mp3"
+        updated.removeValue(forKey: "key")
+        updated.removeValue(forKey: "decryptionKey")
+        updated.removeValue(forKey: "size")
+
+        LibertyDatabase.shared.markTrackReplaced(trackID: trackID, sourceName: match.sourceName)
+        ymlibertyWriteBootLog("[REPLACED] tid=\(trackID) src=\(match.sourceName) -> \(replacementStr)" as NSString)
+        return (updated, true)
+    }
+
+    private func rewriteResponseDataIfNeeded(_ data: Data) -> Data {
+        guard LibertyConfig.shared.isEnabled else { return data }
+        guard let jsonObj = try? JSONSerialization.jsonObject(with: data, options: []),
+              var root = jsonObj as? [String: Any],
+              var result = root["result"] as? [String: Any] else {
+            return data
+        }
+
+        let urlFallbackID = request.url.flatMap { LibertyDatabase.shared.extractTrackID(from: $0) }
+        var didModify = false
+
+        // 1. Одиночный get-file-info -> result.downloadInfo
+        if let single = result["downloadInfo"] as? [String: Any] {
+            let (newInfo, changed) = rewriteSingleDownloadInfo(single, fallbackTrackID: urlFallbackID)
+            if changed {
+                result["downloadInfo"] = newInfo
+                didModify = true
+            }
+        }
+
+        // 2. Пакетный get-file-info-batch -> result.downloadInfos
+        if let batch = result["downloadInfos"] as? [[String: Any]] {
+            var newBatch: [[String: Any]] = []
+            newBatch.reserveCapacity(batch.count)
+            for item in batch {
+                let (newItem, changed) = rewriteSingleDownloadInfo(item, fallbackTrackID: nil)
+                newBatch.append(newItem)
+                if changed { didModify = true }
+            }
+            if didModify {
+                result["downloadInfos"] = newBatch
+            }
+        }
+
+        // 3. Прямой fallback: result сам является объектом downloadInfo
+        if !didModify, result["url"] != nil || result["urls"] != nil {
+            let (newResult, changed) = rewriteSingleDownloadInfo(result, fallbackTrackID: urlFallbackID)
+            if changed {
+                result = newResult
+                didModify = true
+            }
+        }
+
+        if !didModify {
+            let resKeys = result.keys.sorted().joined(separator: ",")
+            ymlibertyWriteBootLog("[FILE_INFO_SCHEMA] tid=\(urlFallbackID ?? "<nil>") path=\(request.url?.path ?? "") resultKeys=[\(resKeys)]" as NSString)
+        }
+
+        guard didModify else { return data }
+        root["result"] = result
+        return (try? JSONSerialization.data(withJSONObject: root, options: [])) ?? data
+    }
+
+    private func sanitizedResponse(for original: URLResponse, contentLength: Int) -> URLResponse {
+        guard let http = original as? HTTPURLResponse, let url = http.url else {
+            return original
+        }
+        var headers: [String: String] = [:]
+        for (k, v) in http.allHeaderFields {
+            let key = String(describing: k)
+            let lower = key.lowercased()
+            // Удаляем Content-Encoding (тело уже распаковано URLSession) и обновляем Content-Length
+            if lower == "content-encoding" || lower == "content-length" || lower == "transfer-encoding" {
+                continue
+            }
+            headers[key] = String(describing: v)
+        }
+        headers["Content-Length"] = String(contentLength)
+        return HTTPURLResponse(url: url, statusCode: http.statusCode, httpVersion: "HTTP/1.1", headerFields: headers) ?? original
+    }
+
     // MARK: - URLSessionDataDelegate
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        self.receivedResponse = response
         if let http = response as? HTTPURLResponse, http.statusCode >= 400, let url = request.url {
             let method = request.httpMethod ?? "GET"
             let host = url.host ?? ""
             let path = url.path
-            // Логируем только метод/хост/путь/код ответа — БЕЗ заголовков, кук, токенов и тел запросов
             LibertyDatabase.shared.log("HTTP \(http.statusCode) \(method) \(host)\(path)")
             ymlibertyWriteBootLog("[HTTP] \(http.statusCode) \(method) \(host)\(path)" as NSString)
         }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         completionHandler(.allow)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         receivedData.append(data)
-        client?.urlProtocol(self, didLoad: data)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer {
+            internalSession?.finishTasksAndInvalidate()
+            internalSession = nil
+        }
+
         if let error {
             client?.urlProtocol(self, didFailWithError: error)
-        } else {
-            client?.urlProtocolDidFinishLoading(self)
+            return
         }
-        internalSession?.finishTasksAndInvalidate()
-        internalSession = nil
+
+        var outputData = receivedData
+        if let http = receivedResponse as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+            outputData = rewriteResponseDataIfNeeded(receivedData)
+        }
+
+        if let resp = receivedResponse {
+            let cleanResp = sanitizedResponse(for: resp, contentLength: outputData.count)
+            client?.urlProtocol(self, didReceive: cleanResp, cacheStoragePolicy: .notAllowed)
+        }
+        if !outputData.isEmpty {
+            client?.urlProtocol(self, didLoad: outputData)
+        }
+        client?.urlProtocolDidFinishLoading(self)
     }
 }
