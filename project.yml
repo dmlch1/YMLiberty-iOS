@@ -24,4 +24,4 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         LD_DYLIB_INSTALL_NAME: "@executable_path/YMLibertyTweak.dylib"
-        OTHER_LDFLAGS: "-framework UIKit -framework SwiftUI -framework Foundation -framework AVFoundation"
+        OTHER_LDFLAGS: "-framework UIKit -framework SwiftUI -framework Foundation -framework AVFoundation -framework Security"

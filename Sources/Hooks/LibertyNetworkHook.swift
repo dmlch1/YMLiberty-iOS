@@ -1,6 +1,9 @@
 import Foundation
 import ObjectiveC
 
+@_silgen_name("YMLibertyWriteBootLog")
+private func ymlibertyWriteBootLog(_ message: NSString)
+
 /// Перехватчик сетевых запросов Яндекс Музыки (`URLProtocol`).
 /// Фиксирует `trackId` при запросах `download-info` / `get-file-info`.
 @objc(LibertyNetworkHook)
@@ -92,6 +95,14 @@ private final class LibertyURLProtocol: URLProtocol, URLSessionDataDelegate {
     // MARK: - URLSessionDataDelegate
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let http = response as? HTTPURLResponse, http.statusCode >= 400, let url = request.url {
+            let method = request.httpMethod ?? "GET"
+            let host = url.host ?? ""
+            let path = url.path
+            // Логируем только метод/хост/путь/код ответа — БЕЗ заголовков, кук, токенов и тел запросов
+            LibertyDatabase.shared.log("HTTP \(http.statusCode) \(method) \(host)\(path)")
+            ymlibertyWriteBootLog("[HTTP] \(http.statusCode) \(method) \(host)\(path)")
+        }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         completionHandler(.allow)
     }

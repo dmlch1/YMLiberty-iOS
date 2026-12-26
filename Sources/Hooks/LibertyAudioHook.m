@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <Security/Security.h>
 #import <objc/runtime.h>
 
 // Forward declarations для Swift-классов из того же таргета YMLibertyTweak
@@ -236,6 +237,9 @@ static void ymliberty_startRuntimeHooks(void) {
                     // 5. Подключаем плавающий значок настроек поверх UI
                     [[LibertyFloatingOverlay shared] install];
                     ymliberty_writeBootLog(@"[7] Floating overlay installed");
+
+                    // 6. Диагностика Keychain Access Group для отладки Yandex ID Unauthorized
+                    ymliberty_probeKeychain();
                 } @catch (NSException *exception) {
                     ymliberty_writeBootLog([NSString stringWithFormat:@"Init error: %@", exception]);
                     NSLog(@"[YMLiberty] Init error: %@", exception);
@@ -246,6 +250,63 @@ static void ymliberty_startRuntimeHooks(void) {
 }
 
 // MARK: - Точка входа при загрузке YMLibertyTweak.dylib в процесс iOS
+
+static void ymliberty_probeKeychain(void) {
+    @try {
+        NSString *svc = @"com.ymliberty.kc.probe";
+        NSString *acct = @"probe";
+        NSDictionary *delQ = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: svc,
+            (__bridge id)kSecAttrAccount: acct
+        };
+        SecItemDelete((__bridge CFDictionaryRef)delQ);
+
+        NSDictionary *addQ = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: svc,
+            (__bridge id)kSecAttrAccount: acct,
+            (__bridge id)kSecValueData: [@"ok" dataUsingEncoding:NSUTF8StringEncoding],
+            (__bridge id)kSecReturnAttributes: @YES
+        };
+        CFTypeRef result = NULL;
+        OSStatus addStatus = SecItemAdd((__bridge CFDictionaryRef)addQ, &result);
+        NSString *agrp = @"<none>";
+        if (addStatus == errSecSuccess && result != NULL) {
+            NSDictionary *attrs = (__bridge_transfer NSDictionary *)result;
+            id rawAgrp = attrs[(__bridge id)kSecAttrAccessGroup];
+            if ([rawAgrp isKindOfClass:[NSString class]]) {
+                agrp = rawAgrp;
+            }
+        }
+        SecItemDelete((__bridge CFDictionaryRef)delQ);
+
+        // Проверяем, доступна ли группа ru.yandex.mobile.auth с текущим Team ID
+        NSString *teamPrefix = @"";
+        NSRange dotRange = [agrp rangeOfString:@"."];
+        if (dotRange.location != NSNotFound) {
+            teamPrefix = [agrp substringToIndex:dotRange.location];
+        }
+        NSString *authGroup = teamPrefix.length > 0
+            ? [NSString stringWithFormat:@"%@.ru.yandex.mobile.auth", teamPrefix]
+            : @"ru.yandex.mobile.auth";
+        NSDictionary *authProbeQ = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: svc,
+            (__bridge id)kSecAttrAccount: acct,
+            (__bridge id)kSecAttrAccessGroup: authGroup
+        };
+        OSStatus authStatus = SecItemCopyMatching((__bridge CFDictionaryRef)authProbeQ, NULL);
+
+        // Также проверяем оригинальный app-group и bundle id
+        NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier] ?: @"<nil>";
+        NSURL *origGrp = [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:@"group.ru.yandex.mobile.music"];
+        ymliberty_writeBootLog([NSString stringWithFormat:@"[KEYCHAIN] bundle=%@ default_agrp=%@ add_status=%d auth_group=%@ auth_status=%d orig_appgrp=%@",
+                                bundleID, agrp, (int)addStatus, authGroup, (int)authStatus, origGrp.lastPathComponent ?: @"<nil>"]);
+    } @catch (NSException *exception) {
+        ymliberty_writeBootLog([NSString stringWithFormat:@"[KEYCHAIN] probe error: %@", exception]);
+    }
+}
 
 static NSUncaughtExceptionHandler *gPrevExceptionHandler = NULL;
 
