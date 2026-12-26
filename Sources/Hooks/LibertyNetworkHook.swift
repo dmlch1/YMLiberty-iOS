@@ -1,17 +1,17 @@
 import Foundation
+import ObjectiveC
 
 /// Перехватчик сетевых запросов Яндекс Музыки (`URLProtocol`).
-/// 1. Фиксирует `trackId` при запросах `download-info` / `get-file-info`.
-/// 2. Позволяет подменять метаданные трека (название, обложку) из `list_v2.json`.
+/// Фиксирует `trackId` при запросах `download-info` / `get-file-info`.
 @objc(LibertyNetworkHook)
 @objcMembers
 public final class LibertyNetworkHook: NSObject {
+    private static let bypassSessionKey = Unmanaged.passUnretained(LibertyNetworkHook.self).toOpaque()
+
     public static func install() {
         URLProtocol.registerClass(LibertyURLProtocol.self)
     }
 
-    /// Вызывается из Obj-C swizzling `NSURLSessionConfiguration.protocolClasses`
-    /// чтобы наш URLProtocol гарантированно попадал в кастомные сессии Яндекс Музыки.
     @objc(injectProtocolClassInto:)
     public static func injectProtocolClass(into existing: [AnyClass]?) -> [AnyClass] {
         var classes = existing ?? []
@@ -20,20 +20,34 @@ public final class LibertyNetworkHook: NSObject {
         }
         return classes
     }
+
+    @objc(isBypassSession:)
+    public static func isBypassSession(_ config: URLSessionConfiguration) -> Bool {
+        (objc_getAssociatedObject(config, bypassSessionKey) as? NSNumber)?.boolValue ?? false
+    }
+
+    fileprivate static func markBypassSession(_ config: URLSessionConfiguration) {
+        objc_setAssociatedObject(config, bypassSessionKey, true as NSNumber, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
 }
 
 private final class LibertyURLProtocol: URLProtocol, URLSessionDataDelegate {
     private static let handledKey = "com.ymliberty.urlprotocol.handled"
 
     private var internalTask: URLSessionDataTask?
+    private var internalSession: URLSession?
     private var receivedData = Data()
 
     override class func canInit(with request: URLRequest) -> Bool {
         guard LibertyConfig.shared.isEnabled else { return false }
         guard URLProtocol.property(forKey: handledKey, in: request) == nil else { return false }
-        guard let url = request.url, let host = url.host?.lowercased() else { return false }
+        guard let url = request.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = url.host?.lowercased() else {
+            return false
+        }
 
-        // Перехватываем только API-запросы Яндекс Музыки
         guard host.contains("api.music.yandex.net") || host.contains("music.yandex.ru") else {
             return false
         }
@@ -48,18 +62,21 @@ private final class LibertyURLProtocol: URLProtocol, URLSessionDataDelegate {
 
     override func startLoading() {
         guard let mutableRequest = (request as NSURLRequest).mutableCopy() as? NSMutableURLRequest else {
+            client?.urlProtocolDidFinishLoading(self)
             return
         }
         URLProtocol.setProperty(true, forKey: Self.handledKey, in: mutableRequest)
 
-        // Регистрируем trackId до прихода ответа, чтобы AVURLAsset знал, какой трек сейчас запускается
         if let url = request.url,
            let trackID = LibertyDatabase.shared.extractTrackID(from: url) {
             LibertyDatabase.shared.registerRequestedTrackID(trackID)
         }
 
-        let config = URLSessionConfiguration.default
+        // Создаём изолированную ephemeral-сессию с bypass-меткой (без рекурсии)
+        let config = URLSessionConfiguration.ephemeral
+        LibertyNetworkHook.markBypassSession(config)
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        internalSession = session
         internalTask = session.dataTask(with: mutableRequest as URLRequest)
         internalTask?.resume()
     }
@@ -67,6 +84,8 @@ private final class LibertyURLProtocol: URLProtocol, URLSessionDataDelegate {
     override func stopLoading() {
         internalTask?.cancel()
         internalTask = nil
+        internalSession?.invalidateAndCancel()
+        internalSession = nil
     }
 
     // MARK: - URLSessionDataDelegate
@@ -87,5 +106,7 @@ private final class LibertyURLProtocol: URLProtocol, URLSessionDataDelegate {
         } else {
             client?.urlProtocolDidFinishLoading(self)
         }
+        internalSession?.finishTasksAndInvalidate()
+        internalSession = nil
     }
 }

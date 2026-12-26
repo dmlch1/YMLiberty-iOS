@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 
@@ -12,6 +13,7 @@
 @interface LibertyNetworkHook : NSObject
 + (void)install;
 + (NSArray<Class> *)injectProtocolClassInto:(NSArray<Class> * _Nullable)existing;
++ (BOOL)isBypassSession:(NSURLSessionConfiguration *)config;
 @end
 
 @interface LibertyFloatingOverlay : NSObject
@@ -19,9 +21,39 @@
 - (void)install;
 @end
 
+static void ymliberty_writeBootLog(NSString *message) {
+    @try {
+        NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], message];
+        NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+        NSString *cachesDir = paths.firstObject;
+        if (cachesDir.length == 0) {
+            return;
+        }
+        NSString *dir = [cachesDir stringByAppendingPathComponent:@"YMLiberty"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *logPath = [dir stringByAppendingPathComponent:@"boot.log"];
+        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:logPath];
+        NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+        if (data == nil) {
+            return;
+        }
+        if (handle) {
+            [handle seekToEndOfFile];
+            [handle writeData:data];
+            [handle closeFile];
+        } else {
+            [data writeToFile:logPath atomically:YES];
+        }
+    } @catch (NSException *ignored) {
+    }
+}
+
 // MARK: - Вспомогательная функция безопасного swizzling
 
 static void ymliberty_swizzleInstanceMethod(Class cls, SEL originalSelector, SEL swizzledSelector) {
+    if (!cls || !originalSelector || !swizzledSelector) {
+        return;
+    }
     Method originalMethod = class_getInstanceMethod(cls, originalSelector);
     Method swizzledMethod = class_getInstanceMethod(cls, swizzledSelector);
     if (!originalMethod || !swizzledMethod) {
@@ -48,24 +80,40 @@ static void ymliberty_swizzleInstanceMethod(Class cls, SEL originalSelector, SEL
 
 - (instancetype)ymliberty_initWithURL:(NSURL *)URL options:(NSDictionary<NSString *, id> *)options {
     NSURL *targetURL = URL;
-    if (URL != nil) {
-        NSURL *replacement = [[LibertyDatabase shared] resolveAudioURLFor:URL];
-        if (replacement != nil) {
-            targetURL = replacement;
+    @try {
+        if (URL != nil) {
+            NSURL *replacement = [[LibertyDatabase shared] resolveAudioURLFor:URL];
+            if (replacement != nil) {
+                targetURL = replacement;
+            }
         }
+    } @catch (NSException *exception) {
+        ymliberty_writeBootLog([NSString stringWithFormat:@"AVURLAsset hook exception: %@", exception]);
     }
     return [self ymliberty_initWithURL:targetURL options:options];
 }
 
 @end
 
-// MARK: - 2. Хук NSURLSessionConfiguration (инжект нашего URLProtocol в сессии Яндекса)
+// MARK: - 2. Хук NSURLSessionConfiguration (безопасный инжект URLProtocol)
 
 @implementation NSURLSessionConfiguration (YMLibertyHook)
 
 - (NSArray<Class> *)ymliberty_protocolClasses {
     NSArray<Class> *existing = [self ymliberty_protocolClasses];
-    return [LibertyNetworkHook injectProtocolClassInto:existing];
+    @try {
+        // Не трогаем background-сессии и наши внутренние bypass-сессии (предотвращает краши и рекурсию)
+        if (self.identifier != nil) {
+            return existing;
+        }
+        if ([LibertyNetworkHook isBypassSession:self]) {
+            return existing;
+        }
+        return [LibertyNetworkHook injectProtocolClassInto:existing];
+    } @catch (NSException *exception) {
+        ymliberty_writeBootLog([NSString stringWithFormat:@"protocolClasses hook exception: %@", exception]);
+        return existing;
+    }
 }
 
 @end
@@ -80,58 +128,96 @@ static void ymliberty_swizzleInstanceMethod(Class cls, SEL originalSelector, SEL
         return url;
     }
 
-    // При переподписи через GBox / Sideloadly / AltStore у приложения нет оригинального App Group,
-    // из-за чего AppMetrica получает nil и крашит +[NSURL fileURLWithPath:nil].
-    // Отдаём безопасную папку внутри песочницы самого приложения.
-    NSURL *appSupport = [[self URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
-    if (appSupport == nil) {
-        appSupport = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+    @try {
+        NSURL *appSupport = [[self URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
+        if (appSupport == nil) {
+            appSupport = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+        }
+        NSString *safeName = groupIdentifier.length > 0 ? groupIdentifier : @"default_group";
+        NSURL *fallbackDir = [[appSupport URLByAppendingPathComponent:@"YMLibertyAppGroups" isDirectory:YES]
+                              URLByAppendingPathComponent:safeName isDirectory:YES];
+        [self createDirectoryAtURL:fallbackDir withIntermediateDirectories:YES attributes:nil error:nil];
+        return fallbackDir;
+    } @catch (NSException *exception) {
+        ymliberty_writeBootLog([NSString stringWithFormat:@"NSFileManager hook exception: %@", exception]);
+        return nil;
     }
-    NSString *safeName = groupIdentifier.length > 0 ? groupIdentifier : @"default_group";
-    NSURL *fallbackDir = [[appSupport URLByAppendingPathComponent:@"YMLibertyAppGroups" isDirectory:YES]
-                          URLByAppendingPathComponent:safeName isDirectory:YES];
-    [self createDirectoryAtURL:fallbackDir withIntermediateDirectories:YES attributes:nil error:nil];
-    return fallbackDir;
 }
 
 @end
+
+// MARK: - Поздняя инициализация после полного старта UI
+
+static void ymliberty_startRuntimeHooks(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            @autoreleasepool {
+                @try {
+                    ymliberty_writeBootLog(@"[3] Starting deferred runtime hooks");
+
+                    // 1. Запускаем загрузку и кэширование баз
+                    [[LibertyDatabase shared] bootstrap];
+                    ymliberty_writeBootLog(@"[4] LibertyDatabase bootstrapped");
+
+                    // 2. Регистрируем сетевой перехватчик
+                    [LibertyNetworkHook install];
+
+                    // 3. Swizzle NSURLSessionConfiguration.protocolClasses (только non-background и non-bypass)
+                    Class nsurlSessionConfigClass = NSClassFromString(@"__NSCFURLSessionConfiguration") ?: [NSURLSessionConfiguration class];
+                    ymliberty_swizzleInstanceMethod(nsurlSessionConfigClass,
+                                                    @selector(protocolClasses),
+                                                    @selector(ymliberty_protocolClasses));
+                    ymliberty_writeBootLog(@"[5] Network hook installed");
+
+                    // 4. Swizzle AVURLAsset.initWithURL:options:
+                    ymliberty_swizzleInstanceMethod([AVURLAsset class],
+                                                    @selector(initWithURL:options:),
+                                                    @selector(ymliberty_initWithURL:options:));
+                    ymliberty_writeBootLog(@"[6] AVURLAsset hook installed");
+
+                    // 5. Подключаем плавающий значок настроек поверх UI
+                    [[LibertyFloatingOverlay shared] install];
+                    ymliberty_writeBootLog(@"[7] Floating overlay installed");
+                } @catch (NSException *exception) {
+                    ymliberty_writeBootLog([NSString stringWithFormat:@"Init error: %@", exception]);
+                    NSLog(@"[YMLiberty] Init error: %@", exception);
+                }
+            }
+        });
+    });
+}
 
 // MARK: - Точка входа при загрузке YMLibertyTweak.dylib в процесс iOS
 
 __attribute__((constructor))
 static void YMLibertyTweakInit(void) {
-    // Сразу (до старта AppMetrica) ставим фикс App Group, чтобы не было SIGABRT на fileURLWithPath:nil
-    ymliberty_swizzleInstanceMethod([NSFileManager class],
-                                    @selector(containerURLForSecurityApplicationGroupIdentifier:),
-                                    @selector(ymliberty_containerURLForSecurityApplicationGroupIdentifier:));
+    ymliberty_writeBootLog(@"[1] Constructor entered");
 
-    // Отложенная безопасная инициализация после старта UIApplicationMain,
-    // чтобы не блокировать и не крашить dyld/Foundation при холодном запуске.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        @autoreleasepool {
-            @try {
-                // 1. Запускаем загрузку и кэширование баз
-                [[LibertyDatabase shared] bootstrap];
-
-                // 2. Регистрируем сетевой перехватчик
-                [LibertyNetworkHook install];
-
-                // 3. Swizzle NSURLSessionConfiguration.protocolClasses
-                Class nsurlSessionConfigClass = NSClassFromString(@"__NSCFURLSessionConfiguration") ?: [NSURLSessionConfiguration class];
-                ymliberty_swizzleInstanceMethod(nsurlSessionConfigClass,
-                                                @selector(protocolClasses),
-                                                @selector(ymliberty_protocolClasses));
-
-                // 4. Swizzle AVURLAsset.initWithURL:options:
-                ymliberty_swizzleInstanceMethod([AVURLAsset class],
-                                                @selector(initWithURL:options:),
-                                                @selector(ymliberty_initWithURL:options:));
-
-                // 5. Подключаем плавающий значок настроек поверх UI
-                [[LibertyFloatingOverlay shared] install];
-            } @catch (NSException *exception) {
-                NSLog(@"[YMLiberty] Init error: %@", exception);
-            }
+    static dispatch_once_t ctorOnce;
+    dispatch_once(&ctorOnce, ^{
+        // Сразу (до старта AppMetrica) ставим фикс App Group, чтобы не было SIGABRT на fileURLWithPath:nil
+        @try {
+            ymliberty_swizzleInstanceMethod([NSFileManager class],
+                                            @selector(containerURLForSecurityApplicationGroupIdentifier:),
+                                            @selector(ymliberty_containerURLForSecurityApplicationGroupIdentifier:));
+            ymliberty_writeBootLog(@"[2] NSFileManager App Group fallback installed");
+        } @catch (NSException *exception) {
+            ymliberty_writeBootLog([NSString stringWithFormat:@"NSFileManager swizzle error: %@", exception]);
         }
+
+        // Остальные хуки включаем только после того, как приложение реально стало активным
+        __block id observer = nil;
+        observer = [[NSNotificationCenter defaultCenter]
+                    addObserverForName:UIApplicationDidBecomeActiveNotification
+                    object:nil
+                    queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification * _Nonnull note) {
+            if (observer) {
+                [[NSNotificationCenter defaultCenter] removeObserver:observer];
+                observer = nil;
+            }
+            ymliberty_startRuntimeHooks();
+        }];
     });
 }
