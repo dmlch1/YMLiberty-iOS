@@ -45,6 +45,7 @@ public struct LibertyCurrentTrackInfo {
 
 // MARK: - Менеджер объединённой базы (YM Liberty DB + FckCensorData)
 
+@objc(LibertyDatabase)
 @objcMembers
 public final class LibertyDatabase: NSObject {
     public static let shared = LibertyDatabase()

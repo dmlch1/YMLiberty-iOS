@@ -3,6 +3,7 @@ import Foundation
 /// Перехватчик сетевых запросов Яндекс Музыки (`URLProtocol`).
 /// 1. Фиксирует `trackId` при запросах `download-info` / `get-file-info`.
 /// 2. Позволяет подменять метаданные трека (название, обложку) из `list_v2.json`.
+@objc(LibertyNetworkHook)
 @objcMembers
 public final class LibertyNetworkHook: NSObject {
     public static func install() {

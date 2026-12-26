@@ -2,6 +2,7 @@ import UIKit
 import SwiftUI
 
 /// Компактный перетаскиваемый значок поверх Яндекс Музыки.
+@objc(LibertyFloatingOverlay)
 @objcMembers
 public final class LibertyFloatingOverlay: NSObject {
     public static let shared = LibertyFloatingOverlay()
