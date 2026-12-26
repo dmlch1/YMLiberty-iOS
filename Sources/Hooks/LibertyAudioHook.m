@@ -70,10 +70,41 @@ static void ymliberty_swizzleInstanceMethod(Class cls, SEL originalSelector, SEL
 
 @end
 
+// MARK: - 3. Хук NSFileManager (фикс краша AppMetrica при sideload без App Group)
+
+@implementation NSFileManager (YMLibertyHook)
+
+- (NSURL *)ymliberty_containerURLForSecurityApplicationGroupIdentifier:(NSString *)groupIdentifier {
+    NSURL *url = [self ymliberty_containerURLForSecurityApplicationGroupIdentifier:groupIdentifier];
+    if (url != nil) {
+        return url;
+    }
+
+    // При переподписи через GBox / Sideloadly / AltStore у приложения нет оригинального App Group,
+    // из-за чего AppMetrica получает nil и крашит +[NSURL fileURLWithPath:nil].
+    // Отдаём безопасную папку внутри песочницы самого приложения.
+    NSURL *appSupport = [[self URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
+    if (appSupport == nil) {
+        appSupport = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+    }
+    NSString *safeName = groupIdentifier.length > 0 ? groupIdentifier : @"default_group";
+    NSURL *fallbackDir = [[appSupport URLByAppendingPathComponent:@"YMLibertyAppGroups" isDirectory:YES]
+                          URLByAppendingPathComponent:safeName isDirectory:YES];
+    [self createDirectoryAtURL:fallbackDir withIntermediateDirectories:YES attributes:nil error:nil];
+    return fallbackDir;
+}
+
+@end
+
 // MARK: - Точка входа при загрузке YMLibertyTweak.dylib в процесс iOS
 
 __attribute__((constructor))
 static void YMLibertyTweakInit(void) {
+    // Сразу (до старта AppMetrica) ставим фикс App Group, чтобы не было SIGABRT на fileURLWithPath:nil
+    ymliberty_swizzleInstanceMethod([NSFileManager class],
+                                    @selector(containerURLForSecurityApplicationGroupIdentifier:),
+                                    @selector(ymliberty_containerURLForSecurityApplicationGroupIdentifier:));
+
     // Отложенная безопасная инициализация после старта UIApplicationMain,
     // чтобы не блокировать и не крашить dyld/Foundation при холодном запуске.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
