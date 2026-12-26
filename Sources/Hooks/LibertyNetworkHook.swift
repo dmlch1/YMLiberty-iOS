@@ -6,7 +6,8 @@ import ObjectiveC
 @objc(LibertyNetworkHook)
 @objcMembers
 public final class LibertyNetworkHook: NSObject {
-    private static let bypassSessionKey = Unmanaged.passUnretained(LibertyNetworkHook.self).toOpaque()
+    private static let bypassSessionToken = NSObject()
+    private static let bypassSessionKey = Unmanaged.passUnretained(bypassSessionToken).toOpaque()
 
     public static func install() {
         URLProtocol.registerClass(LibertyURLProtocol.self)
