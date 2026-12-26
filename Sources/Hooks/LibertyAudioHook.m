@@ -206,6 +206,8 @@ static void ymliberty_swizzleInstanceMethod(Class cls, SEL originalSelector, SEL
 
 // MARK: - Поздняя инициализация после полного старта UI
 
+static void ymliberty_probeKeychain(void);
+
 static void ymliberty_startRuntimeHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
