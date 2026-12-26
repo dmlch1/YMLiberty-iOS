@@ -42,6 +42,7 @@ jobs:
           mkdir -p dist
           DYLIB_PATH=$(find build/Release-iphoneos -maxdepth 2 -name "*YMLibertyTweak*.dylib" | head -n 1)
           cp "$DYLIB_PATH" dist/YMLibertyTweak.dylib
+          codesign --force --sign - dist/YMLibertyTweak.dylib
           lipo -info dist/YMLibertyTweak.dylib
 
       - name: Upload YMLibertyTweak.dylib

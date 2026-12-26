@@ -74,25 +74,33 @@ static void ymliberty_swizzleInstanceMethod(Class cls, SEL originalSelector, SEL
 
 __attribute__((constructor))
 static void YMLibertyTweakInit(void) {
-    @autoreleasepool {
-        // 1. Запускаем загрузку и кэширование базы FckCensorData
-        [[LibertyDatabase shared] bootstrap];
+    // Отложенная безопасная инициализация после старта UIApplicationMain,
+    // чтобы не блокировать и не крашить dyld/Foundation при холодном запуске.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            @try {
+                // 1. Запускаем загрузку и кэширование баз
+                [[LibertyDatabase shared] bootstrap];
 
-        // 2. Регистрируем сетевой перехватчик
-        [LibertyNetworkHook install];
+                // 2. Регистрируем сетевой перехватчик
+                [LibertyNetworkHook install];
 
-        // 3. Swizzle NSURLSessionConfiguration.protocolClasses (для default и ephemeral сессий)
-        Class nsurlSessionConfigClass = NSClassFromString(@"__NSCFURLSessionConfiguration") ?: [NSURLSessionConfiguration class];
-        ymliberty_swizzleInstanceMethod(nsurlSessionConfigClass,
-                                        @selector(protocolClasses),
-                                        @selector(ymliberty_protocolClasses));
+                // 3. Swizzle NSURLSessionConfiguration.protocolClasses
+                Class nsurlSessionConfigClass = NSClassFromString(@"__NSCFURLSessionConfiguration") ?: [NSURLSessionConfiguration class];
+                ymliberty_swizzleInstanceMethod(nsurlSessionConfigClass,
+                                                @selector(protocolClasses),
+                                                @selector(ymliberty_protocolClasses));
 
-        // 4. Swizzle AVURLAsset.initWithURL:options:
-        ymliberty_swizzleInstanceMethod([AVURLAsset class],
-                                        @selector(initWithURL:options:),
-                                        @selector(ymliberty_initWithURL:options:));
+                // 4. Swizzle AVURLAsset.initWithURL:options:
+                ymliberty_swizzleInstanceMethod([AVURLAsset class],
+                                                @selector(initWithURL:options:),
+                                                @selector(ymliberty_initWithURL:options:));
 
-        // 5. Подключаем плавающий значок настроек поверх UI
-        [[LibertyFloatingOverlay shared] install];
-    }
+                // 5. Подключаем плавающий значок настроек поверх UI
+                [[LibertyFloatingOverlay shared] install];
+            } @catch (NSException *exception) {
+                NSLog(@"[YMLiberty] Init error: %@", exception);
+            }
+        }
+    });
 }
