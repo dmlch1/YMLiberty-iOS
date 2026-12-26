@@ -34,6 +34,48 @@ static void ymliberty_appendLineToPath(NSString *logPath, NSData *data) {
     }
 }
 
+static void ymliberty_sendRemoteLog(NSData *data, BOOL waitBriefly) {
+    @try {
+        NSString *urlString = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"YMLibertyLogURL"];
+        if (urlString.length == 0) {
+            return;
+        }
+        NSURL *url = [NSURL URLWithString:urlString];
+        if (url == nil) {
+            return;
+        }
+
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
+                                                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                       timeoutInterval:3.0];
+        req.HTTPMethod = @"POST";
+        [req setValue:@"text/plain; charset=utf-8" forHTTPHeaderField:@"Content-Type"];
+        [req setValue:@"YMLiberty-iOS-BootLog" forHTTPHeaderField:@"User-Agent"];
+        req.HTTPBody = data;
+
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.timeoutIntervalForRequest = 3.0;
+        cfg.timeoutIntervalForResource = 3.0;
+        objc_setAssociatedObject(cfg, @selector(ymliberty_protocolClasses), @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
+
+        dispatch_semaphore_t sem = waitBriefly ? dispatch_semaphore_create(0) : NULL;
+        NSURLSessionDataTask *task = [session dataTaskWithRequest:req
+                                                completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            if (sem) {
+                dispatch_semaphore_signal(sem);
+            }
+            [session finishTasksAndInvalidate];
+        }];
+        [task resume];
+
+        if (sem) {
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)));
+        }
+    } @catch (NSException *ignored) {
+    }
+}
+
 void YMLibertyWriteBootLog(NSString *message) {
     @try {
         NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], message];
@@ -46,11 +88,14 @@ void YMLibertyWriteBootLog(NSString *message) {
         if (docsDir.length > 0) {
             ymliberty_appendLineToPath([docsDir stringByAppendingPathComponent:@"ymliberty_boot.log"], data);
         }
-        // И дублируем в Library/Caches/YMLiberty/boot.log
+        // Дублируем в Library/Caches/YMLiberty/boot.log
         NSString *cachesDir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
         if (cachesDir.length > 0) {
             ymliberty_appendLineToPath([[cachesDir stringByAppendingPathComponent:@"YMLiberty"] stringByAppendingPathComponent:@"boot.log"], data);
         }
+        // Если в Info.plist задан YMLibertyLogURL — отправляем лог POST-запросом на сервер
+        BOOL isCrash = [message hasPrefix:@"[CRASH]"];
+        ymliberty_sendRemoteLog(data, isCrash);
     } @catch (NSException *ignored) {
     }
 }
@@ -117,7 +162,8 @@ static void ymliberty_swizzleInstanceMethod(Class cls, SEL originalSelector, SEL
         if (self.identifier != nil) {
             return existing;
         }
-        if ([LibertyNetworkHook isBypassSession:self]) {
+        NSNumber *isRemoteLogBypass = objc_getAssociatedObject(self, @selector(ymliberty_protocolClasses));
+        if (isRemoteLogBypass.boolValue || [LibertyNetworkHook isBypassSession:self]) {
             return existing;
         }
         return [LibertyNetworkHook injectProtocolClassInto:existing];
