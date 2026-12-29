@@ -256,9 +256,16 @@ public struct LibertySettingsView: View {
 
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 4) {
+                    if let title = currentTrack.playingTitle {
+                        let artistPrefix = currentTrack.playingArtist.map { "\($0) — " } ?? ""
+                        Text("\(artistPrefix)\(title)")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                    }
                     Text(currentTrack.trackID.map { "ID \($0)" } ?? "Трек не определён")
-                        .font(.system(size: 17, weight: .bold, design: .monospaced))
-                        .foregroundColor(.white)
+                        .font(.system(size: currentTrack.playingTitle == nil ? 17 : 12.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(currentTrack.playingTitle == nil ? .white : LiquidTheme.textSecondary)
                     if let last = currentTrack.lastReplacedTrackID {
                         let suffix = currentTrack.lastReplacedSource.map { " • \($0)" } ?? ""
                         Text("Последняя подмена: \(last)\(suffix)")

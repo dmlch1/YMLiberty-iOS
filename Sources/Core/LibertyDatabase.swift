@@ -1,4 +1,5 @@
 import Foundation
+import MediaPlayer
 import os.log
 
 // MARK: - Модели баз данных
@@ -56,6 +57,8 @@ public struct LibertyDatabaseStats {
 
 public struct LibertyCurrentTrackInfo {
     public let trackID: String?
+    public let playingArtist: String?
+    public let playingTitle: String?
     public let statusLabel: String
     public let isReplaced: Bool
     public let isExcluded: Bool
@@ -148,6 +151,16 @@ public final class LibertyDatabase: NSObject {
         )
     }
 
+    public static func currentNowPlaying() -> (artist: String?, title: String?) {
+        let info = MPNowPlayingInfoCenter.default().nowPlayingInfo
+        let artist = (info?[MPMediaItemPropertyArtist] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (info?[MPMediaItemPropertyTitle] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (
+            artist?.isEmpty == true ? nil : artist,
+            title?.isEmpty == true ? nil : title
+        )
+    }
+
     public func currentTrackInfo() -> LibertyCurrentTrackInfo {
         lock.lock()
         let tid = lastTrackID
@@ -158,10 +171,13 @@ public final class LibertyDatabase: NSObject {
         let lastRepSrc = lastReplacedSource
         lock.unlock()
 
+        let nowPlaying = Self.currentNowPlaying()
         let excluded = tid.map { LibertyConfig.shared.isTrackExcluded($0) } ?? false
         let hasManual = tid.map { LibertyConfig.shared.manualOverrideURL(for: $0) != nil } ?? false
         return LibertyCurrentTrackInfo(
             trackID: tid,
+            playingArtist: nowPlaying.artist,
+            playingTitle: nowPlaying.title,
             statusLabel: excluded ? "В исключениях (Яндекс)" : label,
             isReplaced: replaced && !excluded,
             isExcluded: excluded,
@@ -266,14 +282,18 @@ public final class LibertyDatabase: NSObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("YMLiberty-iOS/1.0", forHTTPHeaderField: "User-Agent")
 
-        let payload: [String: Any] = [
+        let nowPlaying = Self.currentNowPlaying()
+        var payload: [String: Any] = [
             "trackId": trackID,
             "source": "ymliberty-ios",
             "action": "report_censor"
         ]
+        if let artist = nowPlaying.artist { payload["artist"] = artist }
+        if let title = nowPlaying.title { payload["title"] = title }
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
-        log("Отправка репорта на цензуру для trackId=\(trackID)...")
+        let label = [nowPlaying.artist, nowPlaying.title].compactMap { $0 }.joined(separator: " — ")
+        log("Отправка репорта: trackId=\(trackID) \(label.isEmpty ? "" : "(\(label))")...")
 
         URLSession.shared.dataTask(with: request) { [weak self] _, response, error in
             DispatchQueue.main.async {
