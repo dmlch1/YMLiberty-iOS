@@ -254,37 +254,53 @@ public struct LibertySettingsView: View {
         LiquidGlassCard {
             cardHeader("ТЕКУЩИЙ ТРЕК", icon: "waveform")
 
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 4) {
-                    if let title = currentTrack.playingTitle {
-                        let artistPrefix = currentTrack.playingArtist.map { "\($0) — " } ?? ""
-                        Text("\(artistPrefix)\(title)")
-                            .font(.system(size: 14.5, weight: .semibold))
+            VStack(alignment: .leading, spacing: 8) {
+                if let title = currentTrack.playingTitle {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.system(size: 16.5, weight: .bold))
                             .foregroundColor(.white)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                        if let artist = currentTrack.playingArtist {
+                            Text(artist)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(LiquidTheme.textSecondary)
+                                .lineLimit(1)
+                        }
                     }
-                    Text(currentTrack.trackID.map { "ID \($0)" } ?? "Трек не определён")
-                        .font(.system(size: currentTrack.playingTitle == nil ? 17 : 12.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(currentTrack.playingTitle == nil ? .white : LiquidTheme.textSecondary)
-                    if let last = currentTrack.lastReplacedTrackID {
-                        let suffix = currentTrack.lastReplacedSource.map { " • \($0)" } ?? ""
-                        Text("Последняя подмена: \(last)\(suffix)")
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundColor(LiquidTheme.emerald.opacity(0.95))
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer()
-                Text(currentTrack.statusLabel)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(currentTrack.isReplaced ? LiquidTheme.emerald : .white.opacity(0.85))
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
-                    .background((currentTrack.isReplaced ? LiquidTheme.emerald : Color.white).opacity(0.14))
-                    .overlay(
-                        Capsule()
-                            .stroke((currentTrack.isReplaced ? LiquidTheme.emerald : Color.white).opacity(0.25), lineWidth: 1)
-                    )
-                    .clipShape(Capsule())
+
+                HStack(alignment: .center, spacing: 8) {
+                    Text(currentTrack.trackID.map { "ID \($0)" } ?? "Трек не определён")
+                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(currentTrack.playingTitle == nil ? .white : LiquidTheme.textSecondary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 6)
+
+                    Text(currentTrack.statusLabel)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(currentTrack.isReplaced ? LiquidTheme.emerald : .white.opacity(0.85))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background((currentTrack.isReplaced ? LiquidTheme.emerald : Color.white).opacity(0.14))
+                        .overlay(
+                            Capsule()
+                                .stroke((currentTrack.isReplaced ? LiquidTheme.emerald : Color.white).opacity(0.25), lineWidth: 1)
+                        )
+                        .clipShape(Capsule())
+                }
+
+                if let last = currentTrack.lastReplacedTrackID {
+                    let suffix = currentTrack.lastReplacedSource.map { " • \($0)" } ?? ""
+                    Text("Последняя подмена: \(last)\(suffix)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(LiquidTheme.emerald.opacity(0.95))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                }
             }
 
             if let trackID = currentTrack.trackID {
