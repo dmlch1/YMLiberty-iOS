@@ -376,15 +376,15 @@ public struct LibertySettingsView: View {
         LiquidGlassCard {
             cardHeader("ИСТОЧНИКИ БАЗ", icon: "externaldrive.connected.to.line.below")
 
-            sourceRow(title: "YM Liberty DB", subtitle: "Hugging Face MP3", count: stats.ymLibertyCount, isOn: $useYMLibertyDB) {
+            sourceRow(title: "YM Liberty DB", subtitle: "gagayhhad-tech", count: stats.ymLibertyCount, isOn: $useYMLibertyDB) {
                 LibertyConfig.shared.useYMLibertyDB = $0
             }
             Divider().background(Color.white.opacity(0.08))
-            sourceRow(title: "FckCensorData", subtitle: "Hazzz895 • GitHub Raw", count: stats.fckCensorCount, isOn: $useFckCensorDB) {
+            sourceRow(title: "FckCensorData", subtitle: "Hazzz895", count: stats.fckCensorCount, isOn: $useFckCensorDB) {
                 LibertyConfig.shared.useFckCensorDB = $0
             }
             Divider().background(Color.white.opacity(0.08))
-            sourceRow(title: "Своя база (Вариант Б)", subtitle: "GitHub + Hugging Face", count: stats.additionalCount, isOn: $useAdditionalDB) {
+            sourceRow(title: "YMCustomDB", subtitle: "dmlch1", count: stats.additionalCount, isOn: $useAdditionalDB) {
                 LibertyConfig.shared.useAdditionalDB = $0
             }
 

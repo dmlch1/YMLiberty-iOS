@@ -401,7 +401,7 @@ public final class LibertyDatabase: NSObject {
             if saveToDisk, let dir = cacheDirectoryURL {
                 try? data.write(to: dir.appendingPathComponent("fckcensor_additional.json"), options: .atomic)
             }
-            log("FckCensorAdditional обновлена: \(flat.tracks.count) треков")
+            log("YMCustomDB обновлена: \(flat.tracks.count) треков")
         }
     }
 
@@ -468,7 +468,7 @@ public final class LibertyDatabase: NSObject {
         }
 
         if config.useAdditionalDB, let addURLString, let url = URL(string: addURLString) {
-            return (url, "Подменён (Additional)")
+            return (url, "Подменён (YMCustomDB)")
         }
 
         return nil
