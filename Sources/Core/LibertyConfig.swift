@@ -29,9 +29,9 @@ public final class LibertyConfig: NSObject {
 
     public static let defaultYMLibertyListURL = "https://raw.githubusercontent.com/gagayhhad-tech/ym-liberty-db/refs/heads/main/list.json"
     public static let defaultFckCensorListURL = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/list.json"
-    public static let defaultAdditionalListURL = "https://raw.githubusercontent.com/seuyh/FckCensorDataAdditional/main/list.json"
+    public static let defaultAdditionalListURL = "https://raw.githubusercontent.com/dmlch1/ym-custom-db/main/list.json"
     public static let defaultFckCensorTracksBaseURL = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/tracks"
-    public static let defaultReportAPIURL = "https://ym-liberty-bot.vercel.app/api/bot"
+    public static let defaultReportAPIURL = "https://85.93.6.199.sslip.io/api/ym-report"
 
     private override init() {
         self.defaults = UserDefaults.standard
