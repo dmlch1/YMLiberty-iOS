@@ -260,7 +260,8 @@ public struct LibertySettingsView: View {
                         .font(.system(size: 17, weight: .bold, design: .monospaced))
                         .foregroundColor(.white)
                     if let last = currentTrack.lastReplacedTrackID {
-                        Text("Последняя подмена: \(last)")
+                        let suffix = currentTrack.lastReplacedSource.map { " • \($0)" } ?? ""
+                        Text("Последняя подмена: \(last)\(suffix)")
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundColor(LiquidTheme.emerald.opacity(0.95))
                     }

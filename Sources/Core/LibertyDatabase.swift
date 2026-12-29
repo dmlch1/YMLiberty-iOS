@@ -93,6 +93,7 @@ public final class LibertyDatabase: NSObject {
     private var lastTrackReplaced = false
     private var lastReplacedTrackID: String?
     private var lastReplacedSource: String?
+    private var replacedTrackSources: [String: String] = [:]
 
     private var logBuffer: [String] = []
     private let maxLogEntries = 80
@@ -150,8 +151,9 @@ public final class LibertyDatabase: NSObject {
     public func currentTrackInfo() -> LibertyCurrentTrackInfo {
         lock.lock()
         let tid = lastTrackID
-        let label = lastTrackSource
-        let replaced = lastTrackReplaced
+        let replacedSource = tid.flatMap { replacedTrackSources[$0] }
+        let label = replacedSource ?? lastTrackSource
+        let replaced = (replacedSource != nil) || lastTrackReplaced
         let lastRepID = lastReplacedTrackID
         let lastRepSrc = lastReplacedSource
         lock.unlock()
@@ -421,9 +423,15 @@ public final class LibertyDatabase: NSObject {
         if recentTrackIDs.count > maxRecentTrackIDs {
             recentTrackIDs.removeLast()
         }
-        lastTrackID = trackID
-        lastTrackSource = "Штатный поток Яндекса"
-        lastTrackReplaced = false
+        if let existingSource = replacedTrackSources[trackID] {
+            lastTrackID = trackID
+            lastTrackSource = existingSource
+            lastTrackReplaced = true
+        } else {
+            lastTrackID = trackID
+            lastTrackSource = "Штатный поток Яндекса"
+            lastTrackReplaced = false
+        }
         lock.unlock()
         log("API запрос трека trackId=\(trackID)")
         notifyUpdate()
@@ -481,6 +489,7 @@ public final class LibertyDatabase: NSObject {
         lastTrackReplaced = true
         lastReplacedTrackID = trackID
         lastReplacedSource = sourceName
+        replacedTrackSources[trackID] = sourceName
         lock.unlock()
         log("ПОДМЕНА trackId=\(trackID) -> \(sourceName)")
         notifyUpdate()
@@ -517,6 +526,7 @@ public final class LibertyDatabase: NSObject {
             lastTrackID = trackID
             lastTrackSource = match.sourceName
             lastTrackReplaced = true
+            replacedTrackSources[trackID] = match.sourceName
             lock.unlock()
             log("ПОДМЕНА trackId=\(trackID) -> \(match.sourceName)")
             notifyUpdate()
